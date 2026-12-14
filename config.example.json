@@ -1,0 +1,49 @@
+{
+  "data_dir": "data",
+  "acoustic": {
+    "sample_rate_hz": 16000,
+    "fft_size": 2048,
+    "hop_size": 512,
+    "profile_match_threshold": 0.65,
+    "comb_threshold": 0.56,
+    "rpm_shift_tolerance_pct": 15.0,
+    "wind_ratio_threshold": 0.52
+  },
+  "visual": {
+    "process_width": 640,
+    "process_height": 360,
+    "stabilize_camera": true,
+    "shake_suppress_px": 6.0,
+    "tophat_kernel_px": 25,
+    "mad_k": 3.2
+  },
+  "tracker": {
+    "n_init_hits": 3,
+    "max_coast_frames": 12,
+    "dist_gate_px": 28.0,
+    "ncc_min_score": 0.72,
+    "enable_roi_rescue": true
+  },
+  "fusion": {
+    "acoustic_hold_s": 2.5,
+    "visual_hold_s": 1.5,
+    "fused_alert_threshold": 0.65
+  },
+  "telemetry": {
+    "udp_enabled": false,
+    "udp_host": "127.0.0.1",
+    "udp_port": 9750,
+    "log_enabled": true
+  },
+  "capture": {
+    "source_mode": "simulation",
+    "camera_index": 0,
+    "target_fps": 20.0,
+    "watchdog_timeout_s": 2.5
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "open_browser": true
+  }
+}

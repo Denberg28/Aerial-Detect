@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local runtime data (profiles, logs, temp uploads)
+data/
+*.log
+*.ndjson
+
+# Packaging / OS
+*.spec.bak
+.DS_Store
+Thumbs.db

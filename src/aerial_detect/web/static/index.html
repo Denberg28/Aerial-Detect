@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aerial Detect — Local Offline Drone Monitor</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>AERIAL DETECT</h1>
+      <span id="versionPill" class="version-pill">v0.1.0-rc.1</span>
+    </div>
+    <div id="alertBanner" class="alert-banner alert-CLEAR">CLEAR — Airspace clear</div>
+    <div class="sensor-chips">
+      <span id="audioChip" class="chip">AUDIO: --</span>
+      <span id="videoChip" class="chip">VIDEO: --</span>
+      <span id="modeChip" class="chip">MODE: --</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="col">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Live Visual Detection &amp; Tracking</h2>
+          <div class="toolbar" style="margin-top:0">
+            <select id="sourceSelect" aria-label="Input source mode">
+              <option value="simulation">Simulation (Built-in)</option>
+              <option value="live">Live Camera + Mic</option>
+              <option value="replay">Local File Replay</option>
+            </select>
+            <button id="applySourceBtn" type="button">Switch Source</button>
+          </div>
+        </div>
+
+        <div class="video-stage">
+          <img id="videoFeed" src="/api/video/stream" alt="Live annotated visual tracking feed" />
+          <canvas id="overlayCanvas"></canvas>
+        </div>
+
+        <div class="toolbar">
+          <button id="modeLockBtn" type="button" class="active">Drag: Click-to-Lock Target</button>
+          <button id="modeExclBtn" type="button">Drag: Add Exclusion Zone</button>
+          <button id="clearLockBtn" type="button">Clear Lock</button>
+          <button id="clearZonesBtn" type="button" class="danger">Clear Exclusion Zones</button>
+        </div>
+        <p class="hint">
+          Drag a box on the video feed to lock onto a target (Sky Tracker / Womprat style) or switch to Exclusion Zone mode to mask swaying trees, roads, or fans.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Acoustic Rotor Spectrum &amp; Profile Match</h2>
+          <button id="calibrateBtn" type="button">Calibrate Ambient Noise (3s)</button>
+        </div>
+        <div class="metric-grid">
+          <div class="metric">
+            <div class="metric-label">Matched Profile</div>
+            <div id="mMatchedProfile" class="metric-value">None</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Acoustic Score</div>
+            <div id="mAcousticScore" class="metric-value">0.00</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Rotor f0</div>
+            <div id="mFundamental" class="metric-value">-- Hz</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">SNR Margin</div>
+            <div id="mSnr" class="metric-value">-- dB</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Detection Tier</div>
+            <div id="mTier" class="metric-value">NONE</div>
+          </div>
+        </div>
+        <canvas id="spectrumCanvas" width="640" height="110"></canvas>
+      </div>
+    </section>
+
+    <aside class="col">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Environment Awareness</h2>
+          <span id="perfReadout" class="list-meta">CPU: -- ms</span>
+        </div>
+        <div class="metric-grid">
+          <div class="metric">
+            <div class="metric-label">Audio Env</div>
+            <div id="mAudioEnv" class="metric-value">--</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Ambient Floor</div>
+            <div id="mAmbientDb" class="metric-value">-- dBFS</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Wind Index</div>
+            <div id="mWindIdx" class="metric-value">0.00</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Scene Lighting</div>
+            <div id="mLighting" class="metric-value">--</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Camera Shake</div>
+            <div id="mShake" class="metric-value">0.0 px</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Clutter Index</div>
+            <div id="mClutter" class="metric-value">0.00</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Uploaded Drone Sound Profiles (Offline)</h2>
+        </div>
+        <form id="profileUploadForm" class="upload-form">
+          <input id="profileName" type="text" placeholder="Profile name (e.g. DJI Mavic 3)" required />
+          <input id="profileClass" type="text" placeholder="Class (fpv-quad / micro / fixed)" value="multirotor" />
+          <input id="profileFile" type="file" accept=".wav,audio/wav" required />
+          <button type="submit">Upload &amp; Extract Sound Profile (.wav)</button>
+        </form>
+        <div id="uploadStatus" class="status-msg"></div>
+        <div id="profileList" class="list"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Active Visual Tracks</h2>
+          <span id="trackCount" class="list-meta">0 active</span>
+        </div>
+        <div id="trackList" class="list"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Event &amp; Alert Log</h2>
+        </div>
+        <div id="eventList" class="list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
