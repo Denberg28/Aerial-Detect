@@ -1,10 +1,10 @@
 # Aerial Detect — Known Issues & Limitations
 
-## Current Limitations (v0.1.0-rc.1)
+## Current Limitations (v0.2.0-rc.1)
 
 1. **Windows Live Hardware Validation (Gate E — BLOCKED in build environment)**:
    - Live Windows WASAPI/DirectShow/MSMF microphone and webcam capture, plus real-world outdoor acoustic range and camera-tracking performance, have **not** yet been validated on physical Windows hardware in this Linux CI/dev VM.
-   - *Impact*: Release is capped at **Test Candidate (`v0.1.0-rc.1`)** until the operator completes the HIL checklist in [`docs/TESTING.md`](TESTING.md#3-windows-hardware-in-the-loop-hil-procedure-gate-e).
+   - *Impact*: Release is capped at **Test Candidate (`v0.2.0-rc.1`)** until the operator completes the HIL checklist in [`docs/TESTING.md`](TESTING.md#3-windows-hardware-in-the-loop-hil-procedure-gate-e).
 
 2. **Single-Channel Acoustic Input (No 3D Acoustic Direction-of-Arrival)**:
    - Standard PC/laptop microphones provide mono or non-calibrated stereo audio, so v0.1 reports **presence, profile identity, fundamental rotor frequency, SNR, and confidence**, not acoustic azimuth/elevation bearing.

@@ -1,23 +1,30 @@
 """Real-time dual-tier acoustic drone detector with uploaded profile matching.
 
 Combines VolAnti-inspired parallel harmonic comb detection (transient adaptive-floor
-tier + non-adaptive hover tier) with RPM-shift-tolerant matching against uploaded
-sound profiles and audio environmental awareness (ambient noise floor + wind gating).
+tier + non-adaptive hover tier) with real-cepstrum pitch corroboration, 50/60 Hz
+AC mains-hum jitter rejection, Doppler pitch-slope tracking, RPM-shift-tolerant
+target & ignore profile matching, and audio environmental awareness.
 """
 
 from __future__ import annotations
 
 import time
+from collections import deque
 from collections.abc import Sequence
 
 import numpy as np
 
-from aerial_detect.acoustic.dsp import EPS, SpectralAnalyzer, match_profile_envelope
+from aerial_detect.acoustic.dsp import (
+    EPS,
+    SpectralAnalyzer,
+    is_mains_hum_frequency,
+    match_profile_envelope,
+)
 from aerial_detect.config import AcousticConfig
 from aerial_detect.models import AcousticResult, AudioEnvironmentStatus, SoundProfile
 
 
-# Acoustic — Real-time stateful detector with noise calibration and sustain hysteresis
+# Acoustic — Real-time stateful detector with cepstrum, Doppler trend, and mains-hum guard
 class AcousticDetector:
     """Processes mono float32 audio chunks and emits per-frame AcousticResult."""
 
@@ -29,6 +36,10 @@ class AcousticDetector:
         self._ambient_dbfs: float = -65.0
         self._consecutive_hits: int = 0
         self._last_result: AcousticResult | None = None
+        self._f0_history: deque[tuple[float, float]] = deque(
+            maxlen=max(4, cfg.doppler_window_frames)
+        )
+        self._mains_history: deque[float] = deque(maxlen=max(6, cfg.doppler_window_frames))
 
     @property
     def last_result(self) -> AcousticResult | None:
@@ -40,6 +51,8 @@ class AcousticDetector:
         self._ambient_dbfs = -65.0
         self._consecutive_hits = 0
         self._last_result = None
+        self._f0_history.clear()
+        self._mains_history.clear()
 
     # Environment — Explicit ambient noise floor calibration from quiet background audio
     def calibrate_noise(self, samples: np.ndarray) -> float:
@@ -57,6 +70,8 @@ class AcousticDetector:
         rms = float(np.sqrt(np.mean(filtered * filtered)))
         self._ambient_dbfs = float(20.0 * np.log10(max(rms, 1e-5)))
         self._consecutive_hits = 0
+        self._f0_history.clear()
+        self._mains_history.clear()
         return self._ambient_dbfs
 
     def process_chunk(
@@ -120,6 +135,8 @@ class AcousticDetector:
         )
         # Tier 2: Non-adaptive hover comb score (prevents hovering drones from fading out)
         comb_hover, f0_hover, _ = self._analyzer.harmonic_comb_score(pspec, noise_floor_spec=None)
+        # Independent real-cepstrum periodicity corroboration
+        cep_score, _ = self._analyzer.cepstrum_pitch_score(pspec)
 
         # Pick strongest harmonic comb hypothesis
         if comb_transient >= comb_hover:
@@ -131,12 +148,20 @@ class AcousticDetector:
             best_f0 = f0_hover
             comb_tier = "COMB_HOVER"
 
-        # Match live frame against all enabled user-uploaded sound profiles
+        # Blend cepstral corroboration gently when a spectral comb is already plausible
+        if best_comb >= 0.35 and self.cfg.cepstrum_weight > 0.0:
+            w_cep = min(0.35, max(0.0, self.cfg.cepstrum_weight))
+            best_comb = float(np.clip((1.0 - w_cep) * best_comb + w_cep * cep_score, 0.0, 1.0))
+
+        # Match live frame against enabled target AND ignore (nuisance) uploaded profiles
         live_env = self._analyzer.log_band_envelope(pspec)
         _, tonality = self._analyzer.spectral_centroid_and_tonality(pspec)
 
-        best_profile_score = 0.0
-        matched_profile: SoundProfile | None = None
+        best_target_score = 0.0
+        matched_target: SoundProfile | None = None
+        best_ignore_score = 0.0
+        matched_ignore: SoundProfile | None = None
+
         for prof in profiles:
             if not prof.enabled:
                 continue
@@ -150,9 +175,14 @@ class AcousticDetector:
                 rpm_tolerance_pct=self.cfg.rpm_shift_tolerance_pct,
                 log_band_step_ratio=self._analyzer.log_band_step_ratio,
             )
-            if sim > best_profile_score:
-                best_profile_score = sim
-                matched_profile = prof
+            if prof.profile_role == "ignore":
+                if sim > best_ignore_score:
+                    best_ignore_score = sim
+                    matched_ignore = prof
+            else:
+                if sim > best_target_score:
+                    best_target_score = sim
+                    matched_target = prof
 
         # Compute SNR relative to noise floor + spectral crest so quiet-floor signals qualify
         noise_power = float(np.sum(self._noise_floor_spec[self._analyzer.rotor_mask])) + EPS
@@ -165,28 +195,57 @@ class AcousticDetector:
         # Gate out severe clipping impulses and pure wind-rumble frames
         wind_penalty = 0.80 if wind_idx > self.cfg.wind_ratio_threshold else 1.0
         effective_comb = best_comb * wind_penalty
-        effective_profile = best_profile_score * wind_penalty
+        effective_profile = best_target_score * wind_penalty
 
-        # A drone frame triggers if:
-        #   - Uploaded sound profile matches AND shows tonal harmonic presence (or strong SNR), OR
-        #   - Generic harmonic comb exceeds threshold with adequate signal level above noise floor.
+        # Check negative ("ignore") nuisance profile suppression before raising alerts
+        suppressed_by_ignore: str | None = None
+        if (
+            matched_ignore is not None
+            and best_ignore_score >= self.cfg.ignore_match_threshold
+            and best_ignore_score >= best_target_score + 0.04
+        ):
+            suppressed_by_ignore = matched_ignore.name
+
+        # Check 50/60 Hz & 100/120 Hz AC mains hum guard (power grid has near-zero pitch jitter)
+        mains_hum_rejected = False
+        if self.cfg.enable_mains_hum_guard and is_mains_hum_frequency(
+            best_f0, self.cfg.mains_hum_tolerance_hz
+        ):
+            self._mains_history.append(best_f0)
+            if len(self._mains_history) >= 3:
+                mains_jitter = float(np.std(np.asarray(self._mains_history, dtype=np.float64)))
+                explicit_target = (
+                    matched_target is not None
+                    and effective_profile >= self.cfg.profile_match_threshold + 0.08
+                )
+                if mains_jitter <= self.cfg.mains_hum_max_jitter_hz and not explicit_target:
+                    mains_hum_rejected = True
+        else:
+            if self._mains_history:
+                self._mains_history.clear()
+
         has_signal = signal_dbfs > -62.0 and (
             snr_db >= self.cfg.min_snr_db or comb_hover >= self.cfg.comb_threshold + 0.06
         )
+        suppressed = clipped or mains_hum_rejected or (suppressed_by_ignore is not None)
+
         profile_hit = (
-            not clipped
+            not suppressed
             and has_signal
-            and matched_profile is not None
+            and matched_target is not None
             and effective_profile >= self.cfg.profile_match_threshold
             and (effective_comb >= 0.32 or tonality >= 0.35)
         )
-        comb_hit = not clipped and has_signal and effective_comb >= self.cfg.comb_threshold
+        comb_hit = not suppressed and has_signal and effective_comb >= self.cfg.comb_threshold
 
         raw_positive = profile_hit or comb_hit
         if raw_positive:
             self._consecutive_hits += 1
+            self._f0_history.append((timestamp_s, best_f0))
         else:
             self._consecutive_hits = max(0, self._consecutive_hits - 1)
+            if self._consecutive_hits == 0:
+                self._f0_history.clear()
             # Only adapt the background noise floor when no drone signature is present
             if not clipped:
                 alpha = self.cfg.noise_ema_alpha
@@ -196,8 +255,15 @@ class AcousticDetector:
                 self._ambient_dbfs = (1.0 - alpha) * self._ambient_dbfs + alpha * signal_dbfs
 
         detected = self._consecutive_hits >= self.cfg.sustain_frames
+        doppler_slope, doppler_trend = self._estimate_doppler_trend(detected)
 
-        if profile_hit and comb_hit:
+        if suppressed_by_ignore is not None:
+            tier = "IGNORED"
+            combined_score = 0.0
+        elif mains_hum_rejected:
+            tier = "MAINS_HUM"
+            combined_score = 0.0
+        elif profile_hit and comb_hit:
             tier = "PROFILE+COMB"
             combined_score = min(1.0, 0.55 * effective_profile + 0.45 * effective_comb + 0.08)
         elif profile_hit:
@@ -210,7 +276,6 @@ class AcousticDetector:
             tier = "NONE"
             combined_score = max(effective_profile * 0.6, effective_comb * 0.7)
 
-        # Compact normalized [0..1] 32-band spectrum preview for the UI waterfall/bar meter
         preview = np.clip((live_env + 85.0) / 70.0, 0.0, 1.0).tolist()
 
         return AcousticResult(
@@ -219,12 +284,17 @@ class AcousticDetector:
             score=float(np.clip(combined_score, 0.0, 1.0)),
             comb_score=float(np.clip(comb_transient, 0.0, 1.0)),
             hover_comb_score=float(np.clip(comb_hover, 0.0, 1.0)),
+            cepstrum_score=float(np.clip(cep_score, 0.0, 1.0)),
             profile_score=float(np.clip(effective_profile, 0.0, 1.0)),
-            matched_profile_id=matched_profile.profile_id
-            if profile_hit and matched_profile
-            else None,
-            matched_profile_name=matched_profile.name if profile_hit and matched_profile else None,
+            matched_profile_id=(
+                matched_target.profile_id if profile_hit and matched_target else None
+            ),
+            matched_profile_name=(matched_target.name if profile_hit and matched_target else None),
             fundamental_hz=best_f0 if raw_positive else 0.0,
+            doppler_slope_hz_s=doppler_slope,
+            doppler_trend=doppler_trend,
+            mains_hum_rejected=mains_hum_rejected,
+            suppressed_by_ignore=suppressed_by_ignore,
             snr_db=snr_db,
             ambient_dbfs=self._ambient_dbfs,
             signal_dbfs=signal_dbfs,
@@ -234,6 +304,26 @@ class AcousticDetector:
             env_status=env_status,
             spectrum_preview=preview,
         )
+
+    def _estimate_doppler_trend(self, detected: bool) -> tuple[float, str]:
+        if not detected or len(self._f0_history) < 5:
+            return 0.0, "NONE"
+        pts = np.asarray(self._f0_history, dtype=np.float64)
+        t = pts[:, 0] - pts[0, 0]
+        f = pts[:, 1]
+        if float(t[-1]) < 0.08:
+            return 0.0, "HOVERING"
+        t_mean = float(np.mean(t))
+        f_mean = float(np.mean(f))
+        denom = float(np.sum((t - t_mean) ** 2))
+        if denom < 1e-6:
+            return 0.0, "HOVERING"
+        slope = float(np.sum((t - t_mean) * (f - f_mean)) / denom)
+        if slope >= 6.0:
+            return slope, "APPROACHING"
+        if slope <= -6.0:
+            return slope, "RECEDING"
+        return slope, "HOVERING"
 
     def _classify_environment(
         self, signal_dbfs: float, wind_idx: float, clipped: bool

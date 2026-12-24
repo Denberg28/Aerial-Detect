@@ -87,6 +87,7 @@ class VisualEnvironmentAnalyzer:
         small = cv2.resize(gray, (small_w, small_h), interpolation=cv2.INTER_AREA)
         edges = cv2.Canny(small, 45, 120)
         clutter_index = float(np.count_nonzero(edges)) / float(small.size)
+        horizon_ratio = _estimate_horizon_ratio(small) if self.cfg.auto_sky_prior else 0.95
 
         # Global camera motion estimation via phase correlation on Hann-windowed small frame
         shift_x, shift_y = 0.0, 0.0
@@ -174,5 +175,24 @@ class VisualEnvironmentAnalyzer:
             shake_suppressed=shake_suppressed,
             frame_width=w,
             frame_height=h,
+            horizon_ratio=round(horizon_ratio, 3),
         )
         return env, gray, aligned_prev, valid_mask
+
+
+def _estimate_horizon_ratio(small_gray: np.ndarray) -> float:
+    """Estimate normalized sky-to-ground boundary row from vertical luminance transition."""
+    sh = small_gray.shape[0]
+    if sh < 12:
+        return 0.90
+    row_luma = small_gray.mean(axis=1).astype(np.float32)
+    start_r = max(2, int(sh * 0.25))
+    end_r = min(sh - 3, int(sh * 0.94))
+    if end_r <= start_r:
+        return 0.90
+    # Positive drop means brighter sky above darker terrain/treeline below
+    drops = row_luma[start_r:end_r] - row_luma[start_r + 2 : end_r + 2]
+    best_idx = int(np.argmax(drops))
+    if float(drops[best_idx]) >= 18.0:
+        return float(np.clip((start_r + best_idx + 1) / float(sh), 0.30, 0.94))
+    return 0.92

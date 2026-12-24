@@ -69,8 +69,16 @@ class FusionEngine:
             t for t in tracks if t.state in {TrackState.CONFIRMED, TrackState.COASTING}
         ]
         confirmed_tracks = [t for t in active_tracks if t.state == TrackState.CONFIRMED]
+        best_class_hint = "UNKNOWN"
         if active_tracks:
-            best_vis = max(t.confidence for t in active_tracks)
+            scored_tracks = []
+            for trk in active_tracks:
+                eff = trk.confidence
+                if trk.class_hint == "ERRATIC_BIO" and trk.source != "MANUAL_LOCK":
+                    eff *= self.cfg.bio_visual_penalty
+                scored_tracks.append((eff, trk))
+            best_vis, best_trk = max(scored_tracks, key=lambda item: item[0])
+            best_class_hint = best_trk.class_hint
             # Manual locks and confirmed tracks carry full confidence; coasting decays slightly
             if not confirmed_tracks:
                 best_vis *= 0.85
@@ -108,10 +116,12 @@ class FusionEngine:
 
         if visual_active and active_tracks:
             score = min(0.85, max(0.0, eff_visual * 0.85))
+            hint_note = f" [{best_class_hint}]" if best_class_hint != "UNKNOWN" else ""
             return (
                 AlertLevel.VISUAL_TRACK,
                 score,
-                f"Visual tracking active ({len(active_tracks)} target(s)); no acoustic rotor match",
+                f"Visual tracking active ({len(active_tracks)} target(s){hint_note}); "
+                f"no acoustic rotor match",
                 len(active_tracks),
             )
 

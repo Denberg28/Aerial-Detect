@@ -110,6 +110,10 @@ class _Track:
         self.template: np.ndarray | None = template
         self.trail: deque[tuple[float, float]] = deque(maxlen=cfg.trail_length)
         self.trail.append(self.kf.center)
+        self.aspect_history: deque[float] = deque(maxlen=15)
+        self.aspect_history.append(self.kf.w / max(self.kf.h, 1.0))
+        self.kinematic_score: float = 0.55
+        self.class_hint: str = "UNKNOWN"
 
 
 # Visual — Multi-target tracker with NCC correlation, ROI rescue, and Click-to-Lock
@@ -256,6 +260,34 @@ class MultiTargetTracker:
 
             if (
                 not recovered
+                and self.cfg.enable_lk_flow_assist
+                and aligned_prev_gray is not None
+                and trk.template is not None
+                and trk.state in {TrackState.CONFIRMED, TrackState.COASTING}
+            ):
+                lk_bbox, lk_ncc = _lk_flow_step(
+                    prev_gray=aligned_prev_gray,
+                    gray=gray,
+                    prev_bbox=trk.kf.bbox,
+                    template=trk.template,
+                    min_ncc=max(0.68, self.cfg.ncc_min_score),
+                )
+                if lk_bbox is not None:
+                    cx = int(np.clip(lk_bbox[0] + lk_bbox[2] * 0.5, 0, w - 1))
+                    cy = int(np.clip(lk_bbox[1] + lk_bbox[3] * 0.5, 0, h - 1))
+                    if exclusion_mask[cy, cx] > 0:
+                        trk.ncc_score = lk_ncc
+                        self._apply_measurement(
+                            trk,
+                            lk_bbox,
+                            confidence=max(0.58, lk_ncc),
+                            gray=gray,
+                            update_tpl=False,
+                        )
+                        recovered = True
+
+            if (
+                not recovered
                 and self.cfg.enable_roi_rescue
                 and detector is not None
                 and trk.state in {TrackState.CONFIRMED, TrackState.COASTING}
@@ -330,6 +362,10 @@ class MultiTargetTracker:
         trk.misses = 0
         trk.confidence = float(np.clip(0.6 * trk.confidence + 0.4 * confidence, 0.1, 1.0))
         trk.trail.append(trk.kf.center)
+        trk.aspect_history.append(bbox[2] / max(bbox[3], 1.0))
+        trk.kinematic_score, trk.class_hint = classify_track_kinematics(
+            list(trk.trail), list(trk.aspect_history)
+        )
 
         if trk.state == TrackState.TENTATIVE and trk.hits >= self.cfg.n_init_hits:
             trk.state = TrackState.CONFIRMED
@@ -374,6 +410,8 @@ class MultiTargetTracker:
             age_frames=trk.age_frames,
             hits=trk.hits,
             misses=trk.misses,
+            kinematic_score=trk.kinematic_score,
+            class_hint=trk.class_hint,
             trail=list(trk.trail),
         )
 
@@ -443,6 +481,116 @@ def _search_template(
     return (found_x, found_y, float(tw), float(th)), score
 
 
+def classify_track_kinematics(
+    trail: Sequence[tuple[float, float]],
+    aspect_history: Sequence[float],
+) -> tuple[float, str]:
+    """Classify track trajectory kinematics into DRONE_LIKE, HOVERING, ERRATIC_BIO, or UNKNOWN.
+
+    Drones fly on smooth trajectories (high path straightness, low turn jitter, stable
+    bounding-box aspect ratio) or hold tight hovers; flapping birds oscillate erratically.
+    """
+    pts = list(trail[-14:])
+    if len(pts) < 5:
+        return 0.55, "UNKNOWN"
+
+    deltas = [(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1)]
+    step_lens = [math.hypot(dx, dy) for dx, dy in deltas]
+    path_len = sum(step_lens)
+    net_disp = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
+    mean_step = path_len / max(len(step_lens), 1)
+
+    # Tight stationary hover in open sky is strongly indicative of a multirotor
+    if mean_step < 1.8 and net_disp < 12.0 and len(pts) >= 6:
+        return 0.86, "HOVERING"
+
+    straightness = net_disp / max(path_len, 1e-3)
+
+    # Mean turning angle between consecutive movement vectors
+    turns: list[float] = []
+    for i in range(len(deltas) - 1):
+        d1, d2 = deltas[i], deltas[i + 1]
+        m1, m2 = step_lens[i], step_lens[i + 1]
+        if m1 < 1.0 or m2 < 1.0:
+            continue
+        cos_a = max(-1.0, min(1.0, (d1[0] * d2[0] + d1[1] * d2[1]) / (m1 * m2)))
+        turns.append(math.acos(cos_a))
+    mean_turn = float(np.mean(turns)) if turns else 0.0
+
+    aspect_cv = 0.0
+    if len(aspect_history) >= 5:
+        arr = np.asarray(aspect_history[-12:], dtype=np.float64)
+        aspect_cv = float(np.std(arr) / max(float(np.mean(arr)), 0.1))
+
+    smooth_term = float(np.clip((straightness - 0.35) / 0.60, 0.0, 1.0))
+    turn_term = float(np.clip(1.0 - (mean_turn / 1.4), 0.0, 1.0))
+    aspect_term = float(np.clip(1.0 - (aspect_cv / 0.45), 0.0, 1.0))
+    score = float(np.clip(0.45 * smooth_term + 0.35 * turn_term + 0.20 * aspect_term, 0.05, 0.98))
+
+    if straightness < 0.62 or mean_turn > 0.72 or aspect_cv > 0.35:
+        return min(score, 0.45), "ERRATIC_BIO"
+    if score >= 0.68:
+        return score, "DRONE_LIKE"
+    return score, "UNKNOWN"
+
+
+def _lk_flow_step(
+    prev_gray: np.ndarray,
+    gray: np.ndarray,
+    prev_bbox: tuple[float, float, float, float],
+    template: np.ndarray,
+    min_ncc: float,
+) -> tuple[tuple[float, float, float, float] | None, float]:
+    """Track a slow or hovering confirmed target using sparse Lucas-Kanade optical flow."""
+    h, w = gray.shape[:2]
+    px, py, bw, bh = prev_bbox
+    cx, cy = px + bw * 0.5, py + bh * 0.5
+    if cx < 8 or cy < 8 or cx > w - 8 or cy > h - 8:
+        return None, 0.0
+
+    # 5-point cross centered on the target
+    dx = max(2.0, bw * 0.22)
+    dy = max(2.0, bh * 0.22)
+    p0 = np.array(
+        [[[cx, cy]], [[cx - dx, cy]], [[cx + dx, cy]], [[cx, cy - dy]], [[cx, cy + dy]]],
+        dtype=np.float32,
+    )
+    p1, status, _ = cv2.calcOpticalFlowPyrLK(
+        prev_gray,
+        gray,
+        p0,
+        None,
+        winSize=(15, 15),
+        maxLevel=2,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, 0.03),
+    )
+    if p1 is None or status is None:
+        return None, 0.0
+    valid = status.reshape(-1) == 1
+    if int(np.sum(valid)) < 3:
+        return None, 0.0
+
+    shifts = (p1.reshape(-1, 2) - p0.reshape(-1, 2))[valid]
+    med_dx = float(np.median(shifts[:, 0]))
+    med_dy = float(np.median(shifts[:, 1]))
+    if math.hypot(med_dx, med_dy) > 22.0:
+        return None, 0.0
+
+    cand_bbox = (px + med_dx, py + med_dy, bw, bh)
+    cand_patch = _extract_patch(gray, cand_bbox)
+    if cand_patch is None:
+        return None, 0.0
+    tpl_std = float(np.std(template))
+    patch_std = float(np.std(cand_patch))
+    if patch_std < max(5.0, 0.45 * tpl_std) or patch_std > 2.2 * tpl_std:
+        return None, 0.0
+
+    ncc = _patch_ncc(template, cand_patch)
+    if ncc < min_ncc:
+        return None, ncc
+    return cand_bbox, ncc
+
+
 def _out_of_frame(center: tuple[float, float], w: int, h: int) -> bool:
     margin = 16.0
     return (
@@ -461,9 +609,15 @@ def annotate_frame(
     env: VisualEnvironment | None,
     alert_level: str,
 ) -> np.ndarray:
-    """Draw exclusion zones, track bounding boxes, trails, and HUD badges onto frame copy."""
+    """Draw horizon guide, exclusion zones, track boxes, trails, and HUD badges."""
     canvas = frame_bgr.copy()
     h, w = canvas.shape[:2]
+
+    # Subtle estimated horizon line separating sky prior from ground clutter zone
+    if env is not None and 0.25 < env.horizon_ratio < 0.91:
+        hy = int(env.horizon_ratio * h)
+        for x_dash in range(0, w, 18):
+            cv2.line(canvas, (x_dash, hy), (min(w - 1, x_dash + 9), hy), (95, 115, 130), 1)
 
     # Exclusion zones (translucent dark-red hatched overlay)
     if exclusion_zones:
@@ -510,13 +664,14 @@ def annotate_frame(
             cv2.polylines(canvas, [pts], False, color, 1, cv2.LINE_AA)
 
         tag = "LOCK" if trk.source == "MANUAL_LOCK" else f"T{trk.track_id}"
-        label = f"{tag} {trk.state.value} {int(trk.confidence * 100)}%"
+        hint = f" [{trk.class_hint}]" if trk.class_hint != "UNKNOWN" else ""
+        label = f"{tag} {trk.state.value}{hint} {int(trk.confidence * 100)}%"
         cv2.putText(
             canvas,
             label,
             (max(4, x0), max(14, y0 - 5)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.42,
+            0.40,
             color,
             1,
             cv2.LINE_AA,

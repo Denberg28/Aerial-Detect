@@ -3,6 +3,25 @@
 All notable changes to **Aerial Detect** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and semantic versioning.
 
+## [0.2.0-rc.1] - 2026-12-24 (Test Candidate — Pending Windows HIL Validation)
+
+### Added
+- **Cepstral Pitch Corroboration & Doppler Trend (`acoustic/dsp.py`, `acoustic/detector.py`)**:
+  - Real-cepstrum periodicity verification across rotor quefrencies corroborating harmonic combs.
+  - Rolling $f_0$ linear-regression Doppler slope estimator reporting `APPROACHING`, `HOVERING`, or `RECEDING`.
+  - Adaptive **50/60 Hz & 100/120 Hz AC mains-hum jitter guard** rejecting zero-jitter power-grid/transformer hum.
+- **Negative ("Ignore") Uploaded Sound Profiles (`acoustic/profiles.py`, UI & CLI)**:
+  - Upload `.wav` nuisance clips (`profile_role: "ignore"`, `--role ignore`) to suppress recurring local site noise (HVAC, generators, ceiling fans) offline without degrading target drone recall.
+- **Automatic Horizon / Sky-Region Prior (`visual/environment.py`, `visual/detector.py`)**:
+  - Fast vertical luminance transition horizon estimation that down-weights below-horizon ground clutter while preserving full open-sky sensitivity.
+- **Lucas-Kanade Optical-Flow Assist & Kinematic Bird-vs-Drone Classifier (`visual/tracker.py`, `fusion.py`)**:
+  - Sparse LK optical flow micro-tracking assist for slow/hovering targets.
+  - Trajectory smoothness, turning-angle jitter, and aspect-ratio stability classifier (`DRONE_LIKE`, `HOVERING`, `ERRATIC_BIO`) with fusion weighting that deprioritizes erratic bird-like visual tracks.
+- **Cursor-on-Target (CoT / ATAK) XML UDP Export & Bounded Incident Snapshots (`telemetry.py`, `web/app.py`)**:
+  - Optional CoT v2.0 XML (`type="a-u-A-M-H-Q"`) UDP broadcaster (`--cot-enabled --cot-port 4242`).
+  - Automatic rate-limited, ring-bounded annotated JPEG + JSON incident evidence snapshots in `data/incidents/` exposed at `GET /api/incidents`.
+  - Telemetry schema upgraded additively from `1.0` to `1.1` (backward-compatible).
+
 ## [0.1.0-rc.1] - 2026-12-14 (Test Candidate — Pending Windows HIL Validation)
 
 ### Added

@@ -35,6 +35,12 @@ class AcousticConfig:
     wind_ratio_threshold: float = 0.52  # 0..1 ratio of low-freq (<95 Hz) to total energy
     clip_threshold: float = 0.96  # 0..1 peak sample amplitude triggering impulse/clip gate
     sustain_frames: int = 3  # consecutive positive frames (~96 ms) to confirm acoustic cue
+    enable_mains_hum_guard: bool = True  # reject ultra-steady 50/60 Hz & 100/120 Hz power hum
+    mains_hum_tolerance_hz: float = 2.8  # Hz band around 50/60/100/120 Hz considered mains hum
+    mains_hum_max_jitter_hz: float = 0.9  # Hz std below which a mains-band tone is rejected as hum
+    cepstrum_weight: float = 0.20  # 0..1 cepstral periodicity corroboration blend in comb score
+    ignore_match_threshold: float = 0.70  # 0..1 match floor for "ignore" nuisance profiles
+    doppler_window_frames: int = 12  # frames (~384 ms) used to estimate f0 Doppler slope
     max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB upload limit for .wav sound profiles
 
 
@@ -46,6 +52,8 @@ class VisualConfig:
     process_height: int = 360  # px; internal working frame height
     stabilize_camera: bool = True  # align consecutive frames via phase correlation
     shake_suppress_px: float = 6.0  # px global shift above which motion blobs are suppressed
+    auto_sky_prior: bool = True  # estimate horizon row to down-weight ground clutter
+    ground_confidence_scale: float = 0.72  # confidence multiplier for detections below horizon
     tophat_kernel_px: int = 25  # odd px; morphological top-hat kernel for small-target contrast
     mad_k: float = 3.2  # MAD threshold multiplier for adaptive sky/night detection
     abs_contrast_floor: float = 16.0  # 0..255 absolute response floor above background
@@ -72,6 +80,7 @@ class TrackerConfig:
     kalman_r_meas: float = 1.5  # measurement noise variance
     ncc_min_score: float = 0.72  # 0..1 normalized cross-correlation floor for template reacquire
     ncc_search_pad_px: int = 28  # px padding around Kalman prediction for template search
+    enable_lk_flow_assist: bool = True  # sparse Lucas-Kanade optical flow assist for slow/hover
     enable_roi_rescue: bool = True  # relaxed local blob search when confirmed track goes blind
     crossing_coast_px: float = 14.0  # px proximity within which crossing tracks coast to avoid swap
     trail_length: int = 30  # history points stored per track for UI trajectory overlay
@@ -87,15 +96,25 @@ class FusionConfig:
     visual_weight: float = 0.55  # 0..1 weight in fused threat score
     fused_bonus: float = 0.15  # confidence boost when both acoustic and visual concur
     fused_alert_threshold: float = 0.65  # 0..1 threat score for FUSED_CONFIRMED elevation
+    bio_visual_penalty: float = 0.70  # multiplier for erratic bio/bird-like visual-only tracks
 
 
-# Telemetry — Inter-system UDP output and bounded local NDJSON event logging
-# Keep udp_host at 127.0.0.1 unless LAN inter-system export is intentionally configured.
+# Telemetry — Inter-system UDP output, CoT/ATAK XML, and bounded local logging/snapshots
+# Keep udp_host/cot_host at 127.0.0.1 unless LAN inter-system export is intentionally configured.
 @dataclass
 class TelemetryConfig:
     udp_enabled: bool = False  # disabled by default; enable for inter-system JSON consumers
     udp_host: str = "127.0.0.1"  # target IPv4 address for UDP JSON packets
     udp_port: int = 9750  # target UDP port
+    cot_enabled: bool = False  # optional Cursor-on-Target (ATAK/WinTAK) XML over UDP
+    cot_host: str = "127.0.0.1"  # target IPv4 address for CoT XML packets
+    cot_port: int = 4242  # standard CoT UDP port (4242 or 6969)
+    sensor_callsign: str = "AERIAL-DETECT-01"  # callsign/UID prefix in CoT events
+    sensor_lat: float = 0.0  # local sensor latitude (decimal degrees) for CoT origin
+    sensor_lon: float = 0.0  # local sensor longitude (decimal degrees) for CoT origin
+    incident_snapshots_enabled: bool = True  # save annotated JPEG + JSON on FUSED_CONFIRMED
+    incident_min_interval_s: float = 10.0  # minimum seconds between saved incident snapshots
+    max_incident_snapshots: int = 50  # bounded ring on disk; oldest snapshots pruned automatically
     log_enabled: bool = True  # write rotating local NDJSON alert/event log
     log_max_bytes: int = 5 * 1024 * 1024  # 5 MB per log file before rotation
     log_backup_count: int = 3  # rotated backup files retained on disk
@@ -150,6 +169,10 @@ class AppConfig:
     def logs_dir(self) -> Path:
         return Path(self.data_dir) / "logs"
 
+    @property
+    def incidents_dir(self) -> Path:
+        return Path(self.data_dir) / "incidents"
+
     def validate(self) -> None:
         """Validate safety, signal-processing, and resource bounds."""
         if self.acoustic.sample_rate_hz < 8000 or self.acoustic.sample_rate_hz > 96000:
@@ -174,6 +197,8 @@ class AppConfig:
             raise ValueError("server.port must be in 1..65535")
         if not (1 <= self.telemetry.udp_port <= 65535):
             raise ValueError("telemetry.udp_port must be in 1..65535")
+        if not (1 <= self.telemetry.cot_port <= 65535):
+            raise ValueError("telemetry.cot_port must be in 1..65535")
         if self.capture.source_mode not in {"simulation", "live", "replay"}:
             raise ValueError("capture.source_mode must be 'simulation', 'live', or 'replay'")
 

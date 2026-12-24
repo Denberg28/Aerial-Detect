@@ -66,11 +66,11 @@
             <div id="mAcousticScore" class="metric-value">0.00</div>
           </div>
           <div class="metric">
-            <div class="metric-label">Rotor f0</div>
+            <div class="metric-label">Rotor f0 / Doppler</div>
             <div id="mFundamental" class="metric-value">-- Hz</div>
           </div>
           <div class="metric">
-            <div class="metric-label">SNR Margin</div>
+            <div class="metric-label">Cepstrum / SNR</div>
             <div id="mSnr" class="metric-value">-- dB</div>
           </div>
           <div class="metric">
@@ -102,7 +102,7 @@
             <div id="mWindIdx" class="metric-value">0.00</div>
           </div>
           <div class="metric">
-            <div class="metric-label">Scene Lighting</div>
+            <div class="metric-label">Scene / Horizon</div>
             <div id="mLighting" class="metric-value">--</div>
           </div>
           <div class="metric">
@@ -118,11 +118,15 @@
 
       <div class="panel">
         <div class="panel-head">
-          <h2>Uploaded Drone Sound Profiles (Offline)</h2>
+          <h2>Uploaded Sound Profiles (Target &amp; Ignore)</h2>
         </div>
         <form id="profileUploadForm" class="upload-form">
-          <input id="profileName" type="text" placeholder="Profile name (e.g. DJI Mavic 3)" required />
-          <input id="profileClass" type="text" placeholder="Class (fpv-quad / micro / fixed)" value="multirotor" />
+          <input id="profileName" type="text" placeholder="Profile name (e.g. DJI Mavic 3 / HVAC)" required />
+          <input id="profileClass" type="text" placeholder="Class (fpv-quad / micro / fan)" value="multirotor" />
+          <select id="profileRole" aria-label="Profile role" style="grid-column: span 2;">
+            <option value="target">Alert Target (Drone Signature)</option>
+            <option value="ignore">Ignore Nuisance (Suppress HVAC / Fan / Generator)</option>
+          </select>
           <input id="profileFile" type="file" accept=".wav,audio/wav" required />
           <button type="submit">Upload &amp; Extract Sound Profile (.wav)</button>
         </form>

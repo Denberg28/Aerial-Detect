@@ -252,6 +252,41 @@ class SpectralAnalyzer:
         ]
         return best_score, best_f0, ratios
 
+    def cepstrum_pitch_score(self, power_spec: np.ndarray) -> tuple[float, float]:
+        """Compute real-cepstrum periodicity score [0..1] across rotor quefrencies.
+
+        Provides an independent time-domain periodicity check (queferency peak at
+        tau = 1/f0) that corroborates spectral harmonic combs without GPU or ML.
+        """
+        log_mag = np.log(power_spec + EPS).astype(np.float64)
+        cep = np.fft.irfft(log_mag, n=self.cfg.fft_size)
+        q_min = max(4, int(self.cfg.sample_rate_hz / max(self.cfg.fundamental_max_hz, 50.0)))
+        q_max = min(
+            self.cfg.fft_size // 2 - 2,
+            int(self.cfg.sample_rate_hz / max(self.cfg.fundamental_min_hz, 20.0)),
+        )
+        if q_max <= q_min + 2:
+            return 0.0, 0.0
+
+        band = np.abs(cep[q_min : q_max + 1])
+        med = float(np.median(band))
+        mad = float(np.median(np.abs(band - med)))
+        peak_offset = int(np.argmax(band))
+        peak_val = float(band[peak_offset])
+        prominence = (peak_val - med) / max(1.4826 * mad, 1e-4)
+        # Typical rotor comb gives prominence 7..25+; flat broadband noise gives 2..4
+        score = float(np.clip((prominence - 4.0) / 10.0, 0.0, 1.0))
+        best_q = q_min + peak_offset
+        cep_f0 = float(self.cfg.sample_rate_hz) / float(best_q)
+        return score, cep_f0
+
+
+def is_mains_hum_frequency(f0_hz: float, tolerance_hz: float = 2.8) -> bool:
+    """Return True if f0_hz sits on 50/60 Hz AC mains fundamental or 2nd harmonic (100/120 Hz)."""
+    if f0_hz <= 0.0:
+        return False
+    return any(abs(f0_hz - mains) <= tolerance_hz for mains in (50.0, 60.0, 100.0, 120.0))
+
 
 # Acoustic — Shift-tolerant uploaded sound profile similarity
 # Matches live log-band envelope against stored profiles across +/- RPM shift lags.

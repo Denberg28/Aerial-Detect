@@ -7,13 +7,18 @@
     "profile_match_threshold": 0.65,
     "comb_threshold": 0.56,
     "rpm_shift_tolerance_pct": 15.0,
-    "wind_ratio_threshold": 0.52
+    "wind_ratio_threshold": 0.52,
+    "enable_mains_hum_guard": true,
+    "cepstrum_weight": 0.2,
+    "ignore_match_threshold": 0.7
   },
   "visual": {
     "process_width": 640,
     "process_height": 360,
     "stabilize_camera": true,
     "shake_suppress_px": 6.0,
+    "auto_sky_prior": true,
+    "ground_confidence_scale": 0.72,
     "tophat_kernel_px": 25,
     "mad_k": 3.2
   },
@@ -22,17 +27,27 @@
     "max_coast_frames": 12,
     "dist_gate_px": 28.0,
     "ncc_min_score": 0.72,
+    "enable_lk_flow_assist": true,
     "enable_roi_rescue": true
   },
   "fusion": {
     "acoustic_hold_s": 2.5,
     "visual_hold_s": 1.5,
-    "fused_alert_threshold": 0.65
+    "fused_alert_threshold": 0.65,
+    "bio_visual_penalty": 0.7
   },
   "telemetry": {
     "udp_enabled": false,
     "udp_host": "127.0.0.1",
     "udp_port": 9750,
+    "cot_enabled": false,
+    "cot_host": "127.0.0.1",
+    "cot_port": 4242,
+    "sensor_callsign": "AERIAL-DETECT-01",
+    "sensor_lat": 0.0,
+    "sensor_lon": 0.0,
+    "incident_snapshots_enabled": true,
+    "max_incident_snapshots": 50,
     "log_enabled": true
   },
   "capture": {

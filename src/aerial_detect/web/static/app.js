@@ -50,7 +50,8 @@
     document.getElementById("mAudioEnv").textContent = env.audio_status || "--";
     document.getElementById("mAmbientDb").textContent = `${env.ambient_dbfs ?? "--"} dBFS`;
     document.getElementById("mWindIdx").textContent = Number(env.wind_index ?? 0).toFixed(2);
-    document.getElementById("mLighting").textContent = env.scene_lighting || "--";
+    const horPct = Math.round(Number(env.horizon_ratio ?? 0.85) * 100);
+    document.getElementById("mLighting").textContent = `${env.scene_lighting || "--"} (${horPct}%)`;
     document.getElementById("mShake").textContent = `${Number(env.camera_shake_px ?? 0).toFixed(1)} px`;
     document.getElementById("mClutter").textContent = Number(env.clutter_index ?? 0).toFixed(2);
 
@@ -60,11 +61,14 @@
 
     const ac = data.acoustic;
     if (ac) {
-      document.getElementById("mMatchedProfile").textContent = ac.matched_profile || "None";
+      document.getElementById("mMatchedProfile").textContent =
+        ac.suppressed_by_ignore ? `IGNORED: ${ac.suppressed_by_ignore}` : (ac.matched_profile || "None");
       document.getElementById("mAcousticScore").textContent = Number(ac.score).toFixed(2);
+      const dop = ac.doppler_trend && ac.doppler_trend !== "NONE" ? ` ${ac.doppler_trend}` : "";
       document.getElementById("mFundamental").textContent =
-        ac.fundamental_hz > 0 ? `${ac.fundamental_hz.toFixed(1)} Hz` : "-- Hz";
-      document.getElementById("mSnr").textContent = `${ac.snr_db.toFixed(1)} dB`;
+        ac.fundamental_hz > 0 ? `${ac.fundamental_hz.toFixed(1)} Hz${dop}` : "-- Hz";
+      document.getElementById("mSnr").textContent =
+        `${Number(ac.cepstrum_score ?? 0).toFixed(2)} | ${ac.snr_db.toFixed(1)} dB`;
       document.getElementById("mTier").textContent = ac.tier || "NONE";
       drawSpectrum(ac.spectrum_preview);
     }
@@ -79,8 +83,8 @@
         .map(
           (t) =>
             `<div class="list-row">
-              <div><strong>${t.source === "MANUAL_LOCK" ? "LOCK" : "T" + t.id}</strong> [${t.state}]</div>
-              <div class="list-meta">conf ${(t.confidence * 100).toFixed(0)}% | ncc ${t.ncc_score.toFixed(2)} | v=(${t.velocity_px_s[0]},${t.velocity_px_s[1]})</div>
+              <div><strong>${t.source === "MANUAL_LOCK" ? "LOCK" : "T" + t.id}</strong> [${t.state}] <span class="list-meta">${t.class_hint || ""}</span></div>
+              <div class="list-meta">conf ${(t.confidence * 100).toFixed(0)}% | ncc ${t.ncc_score.toFixed(2)} | kin ${Number(t.kinematic_score ?? 0.5).toFixed(2)}</div>
             </div>`
         )
         .join("");
@@ -97,11 +101,12 @@
     }
     list.innerHTML = "";
     for (const p of data.profiles) {
+      const roleTag = (p.profile_role || "target").toUpperCase();
       const row = document.createElement("div");
       row.className = "list-row";
       row.innerHTML = `
         <div>
-          <div><strong>${escapeHtml(p.name)}</strong> (${escapeHtml(p.drone_class)})</div>
+          <div><strong>${escapeHtml(p.name)}</strong> [${roleTag}] (${escapeHtml(p.drone_class)})</div>
           <div class="list-meta">f0=${p.fundamental_hz}Hz | ${p.duration_s}s | ${p.enabled ? "ENABLED" : "MUTED"}</div>
         </div>
         <div style="display:flex;gap:6px">
@@ -281,6 +286,7 @@
     form.append("file", fileInput.files[0]);
     form.append("name", document.getElementById("profileName").value.trim());
     form.append("drone_class", document.getElementById("profileClass").value.trim() || "multirotor");
+    form.append("profile_role", document.getElementById("profileRole").value || "target");
 
     status.textContent = "Extracting acoustic signature...";
     const res = await fetch("/api/profiles", { method: "POST", body: form });

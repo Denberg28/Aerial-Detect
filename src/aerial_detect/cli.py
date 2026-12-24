@@ -39,10 +39,16 @@ def build_parser() -> argparse.ArgumentParser:
     _add_run_flags(run_p)
     _add_run_flags(parser)
 
-    add_p = sub.add_parser("add-profile", help="Ingest a .wav drone sound profile offline")
+    add_p = sub.add_parser("add-profile", help="Ingest a .wav drone or nuisance profile offline")
     add_p.add_argument("wav_path", type=str, help="Path to uncompressed .wav file")
     add_p.add_argument("--name", type=str, required=True, help="Display name for the profile")
     add_p.add_argument("--class", dest="drone_class", type=str, default="multirotor")
+    add_p.add_argument(
+        "--role",
+        choices=["target", "ignore"],
+        default="target",
+        help="target = alert on drone; ignore = suppress known nuisance noise",
+    )
     add_p.add_argument("--notes", type=str, default="")
 
     sub.add_parser("list-profiles", help="List locally stored drone sound profiles")
@@ -60,6 +66,12 @@ def _add_run_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--udp-enabled", action="store_true", help="Enable inter-system UDP JSON stream")
     p.add_argument("--udp-host", type=str, default=None, help="UDP target IPv4 address")
     p.add_argument("--udp-port", type=int, default=None, help="UDP target port")
+    p.add_argument(
+        "--cot-enabled", action="store_true", help="Enable CoT/ATAK XML UDP alert export"
+    )
+    p.add_argument("--cot-host", type=str, default=None, help="CoT UDP target IPv4 address")
+    p.add_argument("--cot-port", type=int, default=None, help="CoT UDP target port (default 4242)")
+    p.add_argument("--callsign", type=str, default=None, help="Sensor callsign for CoT packets")
     p.add_argument("--no-browser", action="store_true", help="Do not auto-open dashboard browser")
 
 
@@ -85,6 +97,14 @@ def _load_config(args: argparse.Namespace) -> AppConfig:
         cfg.telemetry.udp_host = args.udp_host
     if getattr(args, "udp_port", None) is not None:
         cfg.telemetry.udp_port = args.udp_port
+    if getattr(args, "cot_enabled", False):
+        cfg.telemetry.cot_enabled = True
+    if getattr(args, "cot_host", None):
+        cfg.telemetry.cot_host = args.cot_host
+    if getattr(args, "cot_port", None) is not None:
+        cfg.telemetry.cot_port = args.cot_port
+    if getattr(args, "callsign", None):
+        cfg.telemetry.sensor_callsign = args.callsign
     if getattr(args, "no_browser", False):
         cfg.server.open_browser = False
     cfg.validate()
@@ -148,8 +168,12 @@ def main(argv: list[str] | None = None) -> int:
             name=args.name,
             drone_class=args.drone_class,
             notes=args.notes,
+            profile_role=args.role,
         )
-        print(f"Saved profile '{prof.name}' (id={prof.profile_id}, f0={prof.fundamental_hz} Hz)")
+        print(
+            f"Saved {prof.profile_role} profile '{prof.name}' "
+            f"(id={prof.profile_id}, f0={prof.fundamental_hz} Hz)"
+        )
         return 0
 
     if args.command == "list-profiles":
@@ -161,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         for p in profiles:
             status = "ENABLED" if p.enabled else "MUTED"
             print(
-                f"- {p.profile_id}: {p.name} [{p.drone_class}] "
+                f"- {p.profile_id}: {p.name} [{p.profile_role.upper()}/{p.drone_class}] "
                 f"f0={p.fundamental_hz} Hz ({p.duration_s}s) {status}"
             )
         return 0

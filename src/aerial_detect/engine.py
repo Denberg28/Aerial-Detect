@@ -56,7 +56,7 @@ class MonitoringEngine:
         self.visual_detector = VisualDetector(cfg.visual)
         self.tracker = MultiTargetTracker(cfg.tracker)
         self.fusion = FusionEngine(cfg.fusion)
-        self.telemetry = TelemetrySink(cfg.telemetry, cfg.logs_dir)
+        self.telemetry = TelemetrySink(cfg.telemetry, cfg.logs_dir, cfg.incidents_dir)
 
         self._sim = SyntheticScenarioGenerator(
             sample_rate_hz=cfg.acoustic.sample_rate_hz,
@@ -253,7 +253,11 @@ class MonitoringEngine:
                 [int(cv2.IMWRITE_JPEG_QUALITY), int(self.cfg.server.jpeg_quality)],
             )
             if ok:
-                self._last_annotated_jpeg = encoded.tobytes()
+                jpeg_bytes = encoded.tobytes()
+                self._last_annotated_jpeg = jpeg_bytes
+                saved_path = self.telemetry.maybe_save_incident(snap, jpeg_bytes)
+                if saved_path is not None:
+                    self._record_event("INCIDENT", f"Saved evidence snapshot {saved_path.name}")
             return snap
 
     def set_exclusion_zones(self, zones: Sequence[ExclusionZone]) -> list[ExclusionZone]:
@@ -298,6 +302,7 @@ class MonitoringEngine:
         drone_class: str = "multirotor",
         filename: str = "upload.wav",
         notes: str = "",
+        profile_role: str = "target",
     ) -> SoundProfile:
         with self._lock:
             prof = self.profile_store.ingest_wav_bytes(
@@ -306,10 +311,11 @@ class MonitoringEngine:
                 drone_class=drone_class,
                 source_filename=filename,
                 notes=notes,
+                profile_role=profile_role,
             )
             self._record_event(
                 "PROFILE",
-                f"Added sound profile '{prof.name}' "
+                f"Added {prof.profile_role} profile '{prof.name}' "
                 f"(f0={prof.fundamental_hz:.1f} Hz, {prof.duration_s:.1f}s)",
             )
             return prof
@@ -324,6 +330,10 @@ class MonitoringEngine:
             if deleted:
                 self._record_event("PROFILE", f"Deleted sound profile '{profile_id}'")
             return deleted
+
+    def list_incidents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self.telemetry.list_incidents()
 
     # Readouts — Snapshots, annotated JPEG frame, status, and event history
     def latest_telemetry(self) -> dict[str, Any]:
@@ -358,6 +368,9 @@ class MonitoringEngine:
                 "exclusion_zone_count": len(self._exclusion_zones),
                 "udp_enabled": self.cfg.telemetry.udp_enabled,
                 "udp_packets_sent": self.telemetry.packets_sent,
+                "cot_enabled": self.cfg.telemetry.cot_enabled,
+                "cot_packets_sent": self.telemetry.cot_packets_sent,
+                "incidents_saved": self.telemetry.incidents_saved,
             }
 
     def _build_snapshot(self, now_s: float) -> FusionSnapshot:

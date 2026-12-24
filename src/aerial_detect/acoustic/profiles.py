@@ -63,11 +63,15 @@ class SoundProfileStore:
         drone_class: str = "multirotor",
         source_filename: str = "upload.wav",
         notes: str = "",
+        profile_role: str = "target",
     ) -> SoundProfile:
         """Extract acoustic signature from uploaded WAV bytes and persist locally."""
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Profile name must not be empty")
+        role = profile_role.strip().lower() or "target"
+        if role not in {"target", "ignore"}:
+            raise ValueError("profile_role must be 'target' or 'ignore'")
 
         samples, duration_s = decode_wav_bytes(
             wav_bytes,
@@ -126,7 +130,7 @@ class SoundProfileStore:
         profile = SoundProfile(
             profile_id=profile_id,
             name=clean_name,
-            drone_class=drone_class.strip() or "custom",
+            drone_class=drone_class.strip() or ("nuisance" if role == "ignore" else "custom"),
             sample_rate_hz=self.cfg.sample_rate_hz,
             duration_s=round(duration_s, 3),
             fundamental_hz=round(dominant_f0, 2),
@@ -134,6 +138,7 @@ class SoundProfileStore:
             log_band_envelope=[round(float(v), 3) for v in mean_env],
             spectral_centroid_hz=round(float(np.mean(centroids)), 1),
             tonality=round(float(np.mean(tonalities)), 3),
+            profile_role=role,
             enabled=True,
             created_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             source_filename=Path(source_filename).name,
@@ -148,6 +153,7 @@ class SoundProfileStore:
         name: str | None = None,
         drone_class: str = "multirotor",
         notes: str = "",
+        profile_role: str = "target",
     ) -> SoundProfile:
         path = Path(wav_path)
         return self.ingest_wav_bytes(
@@ -156,6 +162,7 @@ class SoundProfileStore:
             drone_class=drone_class,
             source_filename=path.name,
             notes=notes,
+            profile_role=profile_role,
         )
 
     def set_enabled(self, profile_id: str, enabled: bool) -> SoundProfile:

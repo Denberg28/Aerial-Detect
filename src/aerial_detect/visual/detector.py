@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from aerial_detect.config import VisualConfig
-from aerial_detect.models import VisualDetection, VisualEnvironment
+from aerial_detect.models import SceneLighting, VisualDetection, VisualEnvironment
 
 
 # Visual — Classical CPU blob detector with MAD adaptive thresholding & ROI rescue
@@ -48,9 +48,9 @@ class VisualDetector:
         motion = cv2.absdiff(gray, aligned_prev_gray)
         motion = cv2.GaussianBlur(motion, (3, 3), 0)
 
-        # 2. Local small-target contrast (both dark-on-sky and bright-on-night)
-        max_chan = np.max(frame_bgr, axis=2)
-        white_th = cv2.morphologyEx(max_chan, cv2.MORPH_TOPHAT, self._tophat_kernel)
+        # 2. Local small-target contrast (dark-on-sky black-hat + bright-on-night white top-hat)
+        bright_src = np.max(frame_bgr, axis=2) if env.lighting == SceneLighting.NIGHT else gray
+        white_th = cv2.morphologyEx(bright_src, cv2.MORPH_TOPHAT, self._tophat_kernel)
         black_th = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._tophat_kernel)
         contrast = np.maximum(white_th, black_th)
 
@@ -65,8 +65,10 @@ class VisualDetector:
         motion_bin = cv2.dilate(motion_bin, self._dilate_kernel, iterations=1)
         motion_bin = cv2.bitwise_and(motion_bin, combined_mask)
 
-        # MAD adaptive threshold on contrast (robust against HUD/bright clouds)
-        active_vals = contrast[combined_mask > 0]
+        # MAD adaptive threshold on 2x2 strided contrast (4x faster on CPU, robust to clouds/HUD)
+        sub_contrast = contrast[::2, ::2]
+        sub_mask = combined_mask[::2, ::2]
+        active_vals = sub_contrast[sub_mask > 0]
         if active_vals.size == 0:
             return []
         med = float(np.median(active_vals))
@@ -89,6 +91,7 @@ class VisualDetector:
         candidate_bin = cv2.morphologyEx(candidate_bin, cv2.MORPH_OPEN, self._open_kernel)
 
         score_map = 0.55 * motion.astype(np.float32) + 0.45 * contrast.astype(np.float32)
+        horizon_y = env.horizon_ratio * float(gray.shape[0]) if self.cfg.auto_sky_prior else None
         return self._extract_candidates(
             binary_mask=candidate_bin,
             score_map=score_map,
@@ -98,6 +101,7 @@ class VisualDetector:
             min_extent=self.cfg.min_extent,
             top_k=self.cfg.top_k_detections,
             source="AUTO",
+            horizon_y=horizon_y,
         )
 
     def detect_in_roi(
@@ -160,6 +164,7 @@ class VisualDetector:
         top_k: int,
         source: str,
         offset_xy: tuple[float, float] = (0.0, 0.0),
+        horizon_y: float | None = None,
     ) -> list[VisualDetection]:
         contours, _ = cv2.findContours(binary_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         raw: list[VisualDetection] = []
@@ -189,11 +194,14 @@ class VisualDetector:
             gy = oy + y - pad
             gw = float(bw + 2 * pad)
             gh = float(bh + 2 * pad)
+            cy = gy + gh * 0.5
+            if horizon_y is not None and cy > horizon_y:
+                conf = max(0.15, conf * self.cfg.ground_confidence_scale)
             raw.append(
                 VisualDetection(
                     bbox=(gx, gy, gw, gh),
                     cx=gx + gw * 0.5,
-                    cy=gy + gh * 0.5,
+                    cy=cy,
                     area=area,
                     confidence=conf,
                     source=source,

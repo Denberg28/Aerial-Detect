@@ -58,6 +58,7 @@ class SoundProfile:
     log_band_envelope: list[float]
     spectral_centroid_hz: float
     tonality: float
+    profile_role: str = "target"  # "target" (drone alert) | "ignore" (nuisance suppression)
     enabled: bool = True
     created_utc: str = ""
     source_filename: str = ""
@@ -68,6 +69,9 @@ class SoundProfile:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SoundProfile:
+        role = str(data.get("profile_role", "target")).lower()
+        if role not in {"target", "ignore"}:
+            role = "target"
         return cls(
             profile_id=str(data["profile_id"]),
             name=str(data["name"]),
@@ -79,6 +83,7 @@ class SoundProfile:
             log_band_envelope=[float(v) for v in data["log_band_envelope"]],
             spectral_centroid_hz=float(data.get("spectral_centroid_hz", 0.0)),
             tonality=float(data.get("tonality", 0.0)),
+            profile_role=role,
             enabled=bool(data.get("enabled", True)),
             created_utc=str(data.get("created_utc", "")),
             source_filename=str(data.get("source_filename", "")),
@@ -102,8 +107,13 @@ class AcousticResult:
     signal_dbfs: float
     wind_index: float
     clipped: bool
-    tier: str  # "NONE" | "COMB_TRANSIENT" | "COMB_HOVER" | "PROFILE" | "PROFILE+COMB"
+    tier: str
     env_status: AudioEnvironmentStatus
+    cepstrum_score: float = 0.0
+    doppler_slope_hz_s: float = 0.0
+    doppler_trend: str = "NONE"  # "NONE" | "APPROACHING" | "HOVERING" | "RECEDING"
+    mains_hum_rejected: bool = False
+    suppressed_by_ignore: str | None = None
     spectrum_preview: list[float] = field(default_factory=list)  # 32 normalized display bins
 
     def to_dict(self) -> dict[str, Any]:
@@ -144,11 +154,13 @@ class VisualEnvironment:
     shake_suppressed: bool
     frame_width: int
     frame_height: int
+    horizon_ratio: float = 0.85
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["lighting"] = self.lighting.value
         d["shift_xy"] = [round(self.shift_xy[0], 2), round(self.shift_xy[1], 2)]
+        d["horizon_ratio"] = round(self.horizon_ratio, 3)
         return d
 
 
@@ -175,6 +187,8 @@ class TrackInfo:
     age_frames: int
     hits: int
     misses: int
+    kinematic_score: float = 0.5
+    class_hint: str = "UNKNOWN"  # "DRONE_LIKE" | "HOVERING" | "ERRATIC_BIO" | "UNKNOWN"
     trail: list[tuple[float, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -187,6 +201,8 @@ class TrackInfo:
             "velocity_px_s": [round(self.velocity_px_s[0], 1), round(self.velocity_px_s[1], 1)],
             "confidence": round(self.confidence, 3),
             "ncc_score": round(self.ncc_score, 3),
+            "kinematic_score": round(self.kinematic_score, 3),
+            "class_hint": self.class_hint,
             "age_frames": self.age_frames,
             "hits": self.hits,
             "misses": self.misses,
@@ -223,6 +239,7 @@ class FusionSnapshot:
                 round(self.visual_env.camera_shake_px, 2) if self.visual_env else 0.0
             ),
             "clutter_index": (round(self.visual_env.clutter_index, 3) if self.visual_env else 0.0),
+            "horizon_ratio": (round(self.visual_env.horizon_ratio, 3) if self.visual_env else 0.85),
             "shake_suppressed": (self.visual_env.shake_suppressed if self.visual_env else False),
         }
         acoustic_block: dict[str, Any] | None = None
@@ -232,10 +249,15 @@ class FusionSnapshot:
                 "score": round(self.acoustic.score, 3),
                 "comb_score": round(self.acoustic.comb_score, 3),
                 "hover_comb_score": round(self.acoustic.hover_comb_score, 3),
+                "cepstrum_score": round(self.acoustic.cepstrum_score, 3),
                 "profile_score": round(self.acoustic.profile_score, 3),
                 "matched_profile": self.acoustic.matched_profile_name,
                 "matched_profile_id": self.acoustic.matched_profile_id,
                 "fundamental_hz": round(self.acoustic.fundamental_hz, 1),
+                "doppler_slope_hz_s": round(self.acoustic.doppler_slope_hz_s, 2),
+                "doppler_trend": self.acoustic.doppler_trend,
+                "mains_hum_rejected": self.acoustic.mains_hum_rejected,
+                "suppressed_by_ignore": self.acoustic.suppressed_by_ignore,
                 "snr_db": round(self.acoustic.snr_db, 1),
                 "tier": self.acoustic.tier,
                 "clipped": self.acoustic.clipped,

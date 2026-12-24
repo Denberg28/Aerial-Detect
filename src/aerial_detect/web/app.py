@@ -107,6 +107,10 @@ def create_app(
     def get_events() -> dict[str, Any]:
         return {"events": mon_engine.recent_events()}
 
+    @app.get("/api/incidents")
+    def get_incidents() -> dict[str, Any]:
+        return {"incidents": mon_engine.list_incidents()}
+
     @app.get("/api/profiles")
     def list_profiles() -> dict[str, Any]:
         return {"profiles": [p.to_dict() for p in mon_engine.list_profiles()]}
@@ -116,6 +120,7 @@ def create_app(
         file: UploadFile = File(...),
         name: str = Form(...),
         drone_class: str = Form("multirotor"),
+        profile_role: str = Form("target"),
         notes: str = Form(""),
     ) -> dict[str, Any]:
         max_bytes = mon_engine.cfg.acoustic.max_upload_bytes
@@ -132,6 +137,7 @@ def create_app(
                 drone_class=drone_class,
                 filename=file.filename or "upload.wav",
                 notes=notes,
+                profile_role=profile_role,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
