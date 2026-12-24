@@ -54,13 +54,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Windows extras (sounddevice + PyInstaller)
+      - name: Install Windows extras (sounddevice + PyInstaller + build)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[windows]"
+          pip install -e ".[windows]" build
 
-      - name: Build portable Windows x64 zip & SHA-256
-        run: python scripts/build_windows.py
+      - name: Build wheel, sdist, and portable Windows x64 zip
+        run: |
+          python -m build
+          python scripts/build_windows.py
 
       - name: Upload Windows test candidate artifact
         uses: actions/upload-artifact@v4
@@ -69,12 +71,17 @@ jobs:
           path: |
             dist/AerialDetect-*-win64.zip
             dist/AerialDetect-*-win64.zip.sha256
+            dist/*.whl
+            dist/*.tar.gz
 
-      - name: Attach Windows portable bundle to GitHub Release (on tag push)
+      - name: Attach release assets to GitHub Release (on tag push)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          gh release upload $tag dist/AerialDetect-*-win64.zip dist/AerialDetect-*-win64.zip.sha256 --clobber
+          Get-FileHash dist/*.whl, dist/*.tar.gz, dist/AerialDetect-*-win64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding utf8 dist/SHA256SUMS.txt
+          gh release upload $tag dist/AerialDetect-*-win64.zip dist/AerialDetect-*-win64.zip.sha256 dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt --clobber
